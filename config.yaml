@@ -1,0 +1,54 @@
+# crypto-radar 設定檔：所有可調參數都放這裡，程式不得寫死門檻。
+# 這是研究工具，不是投資建議。
+
+mexc:
+  base_url: https://api.mexc.com   # MEXC 公開行情 API（不需登入）
+  timeout_sec: 10                  # 每個請求的逾時秒數
+  max_retries: 4                   # 失敗時最多重試幾次
+  backoff_base_sec: 1.0            # 重試等待的基準秒數（指數退避）
+  min_interval_sec: 0.12           # 兩個請求之間至少間隔幾秒（節流）
+  max_weight_per_run: 6000         # 每次執行的權重安全上限；mexc-data 查完官方文件後可調整
+
+scan:
+  quote_asset: USDT                # 只看 USDT 交易對
+  kline_interval: 5m               # 抓 5 分鐘 K 線
+  bar_minutes: 5                   # 每根 K 線幾分鐘（需與 kline_interval 一致）
+  window_minutes: 15               # 判斷視窗長度 = 連續 3 根 5 分鐘 K 線，每 5 分鐘滑動一次
+  first_run_lookback_minutes: 30   # 第一次執行時往回檢查多久
+  max_lookback_minutes: 2880       # 距離上次執行太久時，最多往回補檢查多久（48 小時）
+                                   # 需要的 5 分鐘 K 線 = 48h + 15 分 + 24h 基準 ≈ 867 根，低於單次 1000 根上限；
+                                   # 再調高就無法一次抓完，scan.py 會拒絕啟動
+  close_delay_sec: 30              # K 線收盤後再等幾秒才視為「已定案」（避免抓到還在更新的資料）
+  deadline_sec: 600                # 單次執行抓資料超過幾秒就停止，剩下的幣下次執行再補
+  max_consecutive_failures: 20     # 連續幾個幣抓取失敗就中止本次執行（斷路器，避免一直打失敗的 API）
+  baseline_hours: 24               # 爆量規則的比較基準：過去幾小時
+  min_quote_volume_24h: 100000     # 24 小時成交額低於這個數（USDT）的冷門幣不看
+  max_symbols: 3000                # 安全上限：最多處理幾個交易對
+
+rules:
+  R1:                              # R1 爆量
+    enabled: true
+    vol_ratio_min: 5               # 15 分鐘成交額 >= 過去 24 小時平均每 15 分鐘成交額的幾倍
+    quote_vol_15m_min: 20000       # 且 15 分鐘成交額至少要這麼多（USDT）
+    min_baseline_coverage: 0.8     # 過去 24 小時的 K 線至少要有 80%，不足（例如剛上架）就不判斷 R1
+  R2:                              # R2 急漲跌
+    enabled: true
+    abs_change_pct_min: 8          # 15 分鐘漲跌幅絕對值 >= 這個百分比
+
+cooldown:
+  hours: 2                         # 同一個幣、同一條規則觸發後，幾小時內不重複推播（R2 急漲、急跌分開計算）
+
+notify:
+  max_items: 10                    # 一則 Discord 訊息最多列幾筆，超過附註「另有 N 筆」
+  timezone_offset_hours: 8         # 推播顯示時區（台北 UTC+8）
+  trade_url: "https://www.mexc.com/exchange/{base}_{quote}"   # MEXC 交易頁連結格式（quote 取自 scan.quote_asset）
+  request_timeout_sec: 10          # 呼叫 Discord webhook 的逾時秒數
+  max_retries: 2                   # Discord 推播失敗時的重試次數
+  retry_wait_sec: 2                # 重試前等待秒數（若 Discord 回傳 retry_after 則以其為準）
+  max_message_chars: 2000          # Discord 單則訊息字數上限
+  max_retry_wait_sec: 30           # Discord 要求等待（retry_after）時，最多等幾秒
+  backfill_tag_minutes: 20         # 事件時間比現在早超過幾分鐘，就在該行標「（補掃）」
+
+paths:
+  events_dir: data/events          # 事件紀錄存放資料夾（每月一個 jsonl）
+  state_file: data/state.json      # 執行狀態（上次掃描時間、冷卻紀錄）
