@@ -47,6 +47,11 @@
 | `backtest/` | backtester |
 | （唯讀，只回報問題） | skeptic |
 | `reports/`、`research/` | analyst |
+| `data/` | 只有 GitHub Actions workflow（scan.yml）可以寫入 |
+
+- **`data/` 只能由 workflow 寫入**：任何 agent、任何 PR 都不得修改 `data/` 底下的檔案（事件檔、`state.json`）。
+  workflow 每次執行都會改寫事件檔與狀態檔；分支或 PR 帶著舊版 `data/` 合併，可能蓋掉已回填的資料或讓狀態倒退，造成漏看或重複推播。
+  研究、回測只能讀取 `data/`；需要修資料時，先跟使用者確認，再由主 agent 在 main 上單獨處理。
 
 ## 開發階段
 - 第 1 階段：單一 session 做出最小可用版（R1 + R2 + Discord），先手動觸發測試，確認 GitHub Actions 連得到 MEXC。
