@@ -1,0 +1,67 @@
+name: scan
+
+on:
+  # 注意：workflow_dispatch（手動執行按鈕）要等這個檔案進到預設分支（main）後，
+  # 才會出現在 GitHub 的 Actions 分頁。
+  workflow_dispatch:
+  # 第 2 階段再開啟定時執行（每小時第 7、37 分，UTC）
+  # schedule:
+  #   - cron: "7,37 * * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run scan
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python -m radar.scan
+
+      # 只有在 main 上執行時才 commit/push 資料。
+      # 在其他分支手動跑（測試用）時不寫回 state/events，避免各分支的狀態檔分岔、
+      # 之後合併時互相覆蓋，造成掃描空窗或重複推播。
+      - name: Commit data
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ ! -d data ]; then
+            echo "No data directory."
+            exit 0
+          fi
+          git add data/
+          if git diff --cached --quiet; then
+            echo "No data changes."
+            exit 0
+          fi
+          git commit -m "data: scan $(date -u +%Y-%m-%dT%H:%MZ)"
+          # main 可能同時有其他 commit，重試最多 5 次（每次先 rebase 再 push）
+          for i in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin main && git push origin HEAD:main; then
+              echo "Pushed on attempt $i."
+              exit 0
+            fi
+            echo "Push attempt $i failed."
+            git rebase --abort 2>/dev/null || true
+            sleep $((i*5))
+          done
+          echo "All push attempts failed." >&2
+          exit 1
