@@ -49,6 +49,14 @@ notify:
   max_retry_wait_sec: 30           # Discord 要求等待（retry_after）時，最多等幾秒
   backfill_tag_minutes: 20         # 事件時間比現在早超過幾分鐘，就在該行標「（補掃）」
 
+backfill:
+  horizons_hours: [1, 4, 24]       # 事件發生後幾小時要回填價格（price_1h/4h/24h 與 ret_*_pct）
+  tolerance_minutes: 30            # 目標時間點沒有 K 線（無成交）時，最多往前找多久的最後成交價
+  give_up_hours: 48                # 到期後超過這麼久還補不到，就標記為無法回填，不再嘗試
+  max_symbols_per_run: 200         # 每次最多替幾個幣回填（每個幣 1 個請求），其餘下次再補
+  time_budget_sec: 120             # 回填自己的時間上限，不佔掃描時間
+  max_consecutive_failures: 5      # 回填連續失敗幾個幣就停止
+
 paths:
   events_dir: data/events          # 事件紀錄存放資料夾（每月一個 jsonl）
   state_file: data/state.json      # 執行狀態（上次掃描時間、冷卻紀錄）

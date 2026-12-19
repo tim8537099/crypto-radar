@@ -184,3 +184,100 @@ def test_no_webhook_locally_no_warning(monkeypatch, capsys):
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     notify.send([ev(1)], CFG)
     assert "::warning::" not in capsys.readouterr().out
+
+
+# ---- send_alert：運作警示 ----
+
+ALERT = "事件資料檔損壞，回填已停止，需要人工處理"
+
+
+def test_alert_success_prefix_and_payload(monkeypatch):
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://example.invalid/hook")
+    with mock.patch.object(notify.requests, "post", return_value=mock.Mock(status_code=204)) as post:
+        assert notify.send_alert(ALERT, CFG) is True
+    args, kwargs = post.call_args
+    assert args[0] == "https://example.invalid/hook"
+    assert kwargs["json"]["content"] == "⚠️ crypto-radar：" + ALERT
+    assert kwargs["json"]["allowed_mentions"] == {"parse": []}
+    assert kwargs["timeout"] == CFG["notify"]["request_timeout_sec"]
+
+
+def test_alert_explicit_url_overrides_env(monkeypatch):
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://example.invalid/env")
+    with mock.patch.object(notify.requests, "post", return_value=mock.Mock(status_code=200)) as post:
+        assert notify.send_alert(ALERT, CFG, webhook_url="https://example.invalid/arg") is True
+    assert post.call_args.args[0] == "https://example.invalid/arg"
+
+
+def test_alert_no_webhook_prints_locally(monkeypatch, capsys):
+    monkeypatch.delenv("DISCORD_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    with mock.patch.object(notify.requests, "post") as post:
+        assert notify.send_alert(ALERT, CFG) is False
+        post.assert_not_called()
+    out = capsys.readouterr().out
+    assert "⚠️ crypto-radar：" + ALERT in out
+    assert "::warning::" not in out
+
+
+def test_alert_no_webhook_on_github_actions(monkeypatch, capsys):
+    monkeypatch.delenv("DISCORD_WEBHOOK_URL", raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert notify.send_alert(ALERT, CFG) is False
+    out = capsys.readouterr().out
+    assert "::warning::DISCORD_WEBHOOK_URL 未設定，推播只印在 log" in out
+    assert ALERT in out
+
+
+def test_alert_retries_then_fails_without_leaking_url(monkeypatch, caplog):
+    url = "https://example.invalid/secret-hook"
+    monkeypatch.setattr(notify.time, "sleep", lambda s: None)
+    r429 = mock.Mock(status_code=429)
+    r429.json.return_value = {"retry_after": 0.01}
+    side = [r429, requests.ConnectionError(url), mock.Mock(status_code=500)]
+    with mock.patch.object(notify.requests, "post", side_effect=side) as post:
+        assert notify.send_alert(ALERT, CFG, webhook_url=url) is False
+    assert post.call_count == CFG["notify"]["max_retries"] + 1
+    assert url not in caplog.text
+
+
+def test_alert_retry_then_success(monkeypatch):
+    monkeypatch.setattr(notify.time, "sleep", lambda s: None)
+    side = [mock.Mock(status_code=500), mock.Mock(status_code=204)]
+    with mock.patch.object(notify.requests, "post", side_effect=side):
+        assert notify.send_alert(ALERT, CFG, webhook_url="https://example.invalid/h") is True
+
+
+def test_alert_never_raises(monkeypatch, caplog):
+    url = "https://example.invalid/secret-hook"
+    monkeypatch.setattr(notify.time, "sleep", lambda s: None)
+    with mock.patch.object(notify.requests, "post", side_effect=ValueError(url)):
+        assert notify.send_alert(ALERT, CFG, webhook_url=url) is False
+    assert url not in caplog.text
+    # 設定缺欄位也不拋例外
+    assert notify.send_alert(ALERT, {}, webhook_url=url) is False
+
+
+def test_alert_truncated_to_char_limit(monkeypatch):
+    sent = {}
+    def fake_post(url, json, timeout):
+        sent.update(json)
+        return mock.Mock(status_code=204)
+    monkeypatch.setattr(notify.requests, "post", fake_post)
+    assert notify.send_alert("x" * 5000, CFG, webhook_url="https://example.invalid/h") is True
+    assert len(sent["content"]) <= CFG["notify"]["max_message_chars"]
+    assert sent["content"].startswith("⚠️ crypto-radar：")
+
+
+def test_alert_shares_post_helper_with_send(monkeypatch):
+    calls = []
+    monkeypatch.setattr(notify, "_post", lambda url, msg, cfg: calls.append(msg) or True)
+    assert notify.send_alert(ALERT, CFG, webhook_url="https://example.invalid/h") is True
+    assert notify.send([ev(1)], CFG, webhook_url="https://example.invalid/h") is True
+    assert len(calls) == 2
+
+
+def test_backfill_config_has_budget_and_breaker():
+    b = CFG["backfill"]
+    assert b["time_budget_sec"] == 120
+    assert b["max_consecutive_failures"] == 5

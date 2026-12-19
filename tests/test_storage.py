@@ -62,3 +62,12 @@ def test_append_events_by_month(tmp_path):
 def test_append_empty_noop(tmp_path):
     append_events([], str(tmp_path / "e"))
     assert not (tmp_path / "e").exists()
+
+
+def test_append_events_fixes_missing_trailing_newline(tmp_path):
+    d = tmp_path / "events"
+    d.mkdir()
+    (d / "2026-12.jsonl").write_text('{"id": "a"}', encoding="utf-8")  # 沒有結尾換行
+    append_events([{"id": "b", "ts_utc": "2026-12-19T04:00:00Z"}], str(d))
+    lines = (d / "2026-12.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(x)["id"] for x in lines] == ["a", "b"]

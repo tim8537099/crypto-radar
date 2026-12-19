@@ -232,3 +232,55 @@ def test_config_exceeding_kline_limit_refuses_to_start(cfg):
     cfg["scan"]["max_lookback_minutes"] = 5000
     with pytest.raises(ValueError):
         scan.run(cfg, now_ms=NOW, client=FakeClient())
+
+
+def test_scan_backfills_old_event(cfg):
+    """掃描時順便回填：2 小時前的事件應填入 price_1h，4h/24h 還沒到期保持空值。"""
+    from radar import storage
+    ts = EVAL_TO - 2 * 60 * MIN
+    ev = {"id": f"AAAUSDT-R2-{ts}", "ts_ms": ts, "ts_utc": "x", "symbol": "AAAUSDT", "rule": "R2",
+          "price": 0.8, "price_1h": None, "price_4h": None, "price_24h": None,
+          "ret_1h_pct": None, "ret_4h_pct": None, "ret_24h_pct": None}
+    import datetime as dt
+    month = dt.datetime.fromtimestamp(ts / 1000, dt.timezone.utc).strftime("%Y-%m")
+    os.makedirs(cfg["paths"]["events_dir"], exist_ok=True)
+    path = os.path.join(cfg["paths"]["events_dir"], f"{month}.jsonl")
+    storage.rewrite_events(path, [ev])
+    scan.run(cfg, now_ms=NOW, client=FakeClient())
+    got = [e for e in storage.load_events(path) if e["id"] == ev["id"]][0]
+    assert got["price_1h"] == 1.0 and got["ret_1h_pct"] == 25.0
+    assert got["price_4h"] is None and got["price_24h"] is None
+
+
+def test_events_have_detection_fields(cfg):
+    spike_bar = EVAL_TO - BAR
+    client = FakeClient(spikes={("AAAUSDT", spike_bar): (1000.0, 1.10)})
+    scan.run(cfg, now_ms=NOW, client=client)
+    ev = [e for e in _events(cfg) if e["rule"] == "R2"][0]
+    assert ev["detected_at_ms"] == NOW
+    assert ev["price_at_detect"] == 1.10
+    assert ev["detect_delay_min"] == round((NOW - ev["ts_ms"]) / MIN, 1)
+
+
+def test_notify_happens_before_backfill(cfg, monkeypatch):
+    order = []
+    monkeypatch.setattr(scan.notify, "send", lambda *a, **k: order.append("notify"))
+    monkeypatch.setattr(scan, "run_backfill",
+                        lambda *a, **k: order.append("backfill") or
+                        {"filled": 0, "missing": 0, "pending": 0, "symbols": 0, "stopped": None})
+    scan.run(cfg, now_ms=NOW, client=FakeClient())
+    assert order == ["notify", "backfill"]
+
+
+def test_corrupt_events_file_sends_alert_and_keeps_scan(cfg, monkeypatch):
+    from radar.storage import EventsError
+    alerts = []
+    monkeypatch.setattr(scan.notify, "send_alert", lambda text, c: alerts.append(text))
+
+    def boom(*a, **k):
+        raise EventsError("bad line")
+    monkeypatch.setattr(scan, "run_backfill", boom)
+    scan.run(cfg, now_ms=NOW, client=FakeClient())
+    assert alerts and "損壞" in alerts[0]
+    state = json.load(open(cfg["paths"]["state_file"]))
+    assert state["last_scan_end_ms"] == EVAL_TO
