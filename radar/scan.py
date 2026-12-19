@@ -21,8 +21,9 @@ import time
 import yaml
 
 from radar import notify, rules, storage
+from radar.backfill import run_backfill
 from radar.mexc import MexcBudgetError, MexcClient, MexcError, MexcRateLimitError
-from radar.storage import StateError
+from radar.storage import EventsError, StateError
 
 log = logging.getLogger("radar.scan")
 
@@ -121,6 +122,7 @@ def run(cfg: dict, now_ms: int | None = None, client: MexcClient | None = None,
     failed = 0
     consecutive_fail = 0
     stop_reason = None
+    hard_stop = False  # 被限流／封鎖或權重用完：這次不再打任何請求（含回填）
     for t in selected:
         sym = t["symbol"]
         sym_from = max(min(int(retry_from.get(sym, eval_from)), eval_from), earliest)
@@ -135,6 +137,7 @@ def run(cfg: dict, now_ms: int | None = None, client: MexcClient | None = None,
             klines = client.get_klines(sym, s["kline_interval"], start, eval_to - 1, limit=n_bars)
         except (MexcBudgetError, MexcRateLimitError) as e:
             stop_reason = f"{type(e).__name__}: {e}"
+            hard_stop = True
             new_retry[sym] = sym_from
             continue
         except Exception as e:  # 單一幣出錯不拖垮整次掃描
@@ -153,8 +156,14 @@ def run(cfg: dict, now_ms: int | None = None, client: MexcClient | None = None,
         if covered_to < eval_to:
             new_retry[sym] = max(sym_from, covered_to)
         if covered_to > sym_from:
-            all_triggers.extend(
-                rules.find_triggers(sym, closed, sym_from, covered_to, t["quote_volume"], cfg))
+            found = rules.find_triggers(sym, closed, sym_from, covered_to, t["quote_volume"], cfg)
+            for e in found:
+                # 研究用：偵測當下的時間與價格（使用者最早能看到訊號的時點），
+                # 與事件發生時間 ts_ms 的差距 = 偵測延遲（排程延遲、補掃都會讓它變大）
+                e["detected_at_ms"] = now_ms
+                e["price_at_detect"] = closed[-1]["close"]
+                e["detect_delay_min"] = round((now_ms - e["ts_ms"]) / MINUTE_MS, 1)
+            all_triggers.extend(found)
 
     if stop_reason:
         log.error("停止抓取（%s），%d 個幣留到下次補掃", stop_reason,
@@ -173,10 +182,31 @@ def run(cfg: dict, now_ms: int | None = None, client: MexcClient | None = None,
     state["retry_from"] = new_retry
     storage.save_state(paths["state_file"], state)
 
-    log.info("觸發 %d 筆（推播 %d 筆），K 線失敗 %d 個幣，待補掃 %d 個幣，用掉權重約 %d（%d 個請求）",
-             len(all_triggers), len(kept), failed, len(new_retry), client.weight_used,
-             getattr(client, "request_count", 0))
+    log.info("觸發 %d 筆（推播 %d 筆），K 線失敗 %d 個幣，待補掃 %d 個幣",
+             len(all_triggers), len(kept), failed, len(new_retry))
+    # 先推播（不讓回填拖慢通知），再回填
     notify.send(kept, cfg, now_ms=now_ms)
+
+    # 回填舊事件的 1h/4h/24h 後續價格；有自己的時間上限，失敗不影響這次掃描結果
+    if hard_stop or stop_reason:
+        log.warning("掃描中途停止（%s），這次跳過回填", stop_reason)
+    else:
+        bf_started = clock()
+        bf_budget = cfg["backfill"]["time_budget_sec"]
+        try:
+            stats = run_backfill(client, cfg, now_ms, eval_to,
+                                 should_stop=lambda: clock() - bf_started > bf_budget)
+            log.info("回填：填入 %d、無法回填 %d、待補 %d（%d 個幣）%s",
+                     stats["filled"], stats["missing"], stats["pending"], stats["symbols"],
+                     f"，中途停止：{stats['stopped']}" if stats.get("stopped") else "")
+        except EventsError as e:
+            log.error("事件檔損壞，回填停止：%s", e)
+            notify.send_alert(f"事件資料檔損壞，回填已停止，需要人工處理（{e}）", cfg)
+        except Exception as e:
+            log.exception("回填失敗，這次略過（掃描結果照常保存）：%s", e)
+
+    log.info("本次用掉權重約 %d（%d 個請求）", client.weight_used,
+             getattr(client, "request_count", 0))
     return len(kept)
 
 

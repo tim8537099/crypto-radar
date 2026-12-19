@@ -112,21 +112,29 @@ def format_message(events: list[dict], cfg: dict, now_ms: int | None = None) -> 
     return msg
 
 
-def send(events: list[dict], cfg: dict, webhook_url: str | None = None,
-         now_ms: int | None = None) -> bool:
-    """推播到 Discord。成功回傳 True；沒事件、沒 webhook 或失敗回傳 False（不拋例外）。"""
-    if not events:
-        return False
-    msg = format_message(events, cfg, now_ms=now_ms)
+ALERT_PREFIX = "⚠️ crypto-radar："
+
+
+def _print_fallback(msg: str) -> None:
+    """沒有 webhook 時把訊息印在畫面上（GitHub Actions 上另印一行黃色警告註記）。"""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # GitHub Actions 註記：讓使用者在執行結果頁面看到黃色警告
+        print("::warning::DISCORD_WEBHOOK_URL 未設定，推播只印在 log")
+    print("[notify] 未設定 DISCORD_WEBHOOK_URL，訊息改印在畫面上：")
+    print(msg)
+
+
+def _deliver(msg: str, cfg: dict, webhook_url: str | None = None) -> bool:
+    """共用的推播流程：取得 webhook（參數或環境變數）→ 沒有就印出 → 有就送出並重試。
+    成功回傳 True，其餘回傳 False，不拋例外，也不記錄網址。"""
     url = webhook_url or os.environ.get("DISCORD_WEBHOOK_URL")
     if not url:
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            # GitHub Actions 註記：讓使用者在執行結果頁面看到黃色警告
-            print("::warning::DISCORD_WEBHOOK_URL 未設定，推播只印在 log")
-        print("[notify] 未設定 DISCORD_WEBHOOK_URL，訊息改印在畫面上：")
-        print(msg)
+        _print_fallback(msg)
         return False
+    return _post(url, msg, cfg)
 
+
+def _post(url: str, msg: str, cfg: dict) -> bool:
     ncfg = cfg["notify"]
     timeout = float(ncfg.get("request_timeout_sec", 10))
     retries = int(ncfg.get("max_retries", 2))
@@ -150,7 +158,33 @@ def send(events: list[dict], cfg: dict, webhook_url: str | None = None,
             # 只記錄錯誤類型，避免例外訊息帶出 webhook 網址
             log.warning("Discord 推播連線錯誤：%s（第 %d 次）", type(e).__name__, attempt + 1)
             delay = wait
+        except Exception as e:  # 推播絕不讓主流程中斷
+            log.warning("Discord 推播非預期錯誤：%s（第 %d 次）", type(e).__name__, attempt + 1)
+            delay = wait
         if attempt < retries:
             time.sleep(max(0.0, min(delay, max_wait)))
     log.error("Discord 推播最終失敗，已放棄。")
     return False
+
+
+def send(events: list[dict], cfg: dict, webhook_url: str | None = None,
+         now_ms: int | None = None) -> bool:
+    """推播到 Discord。成功回傳 True；沒事件、沒 webhook 或失敗回傳 False（不拋例外）。"""
+    if not events:
+        return False
+    msg = format_message(events, cfg, now_ms=now_ms)
+    return _deliver(msg, cfg, webhook_url)
+
+
+def send_alert(text: str, cfg: dict, webhook_url: str | None = None) -> bool:
+    """運作警示（例如「事件資料檔損壞，回填已停止，需要人工處理」），不是行情事件。
+    行為與 send() 相同：webhook 只從參數或環境變數讀取、沒有就印出、會重試、不拋例外。"""
+    try:
+        max_chars = int(cfg["notify"].get("max_message_chars", 2000))
+        msg = f"{ALERT_PREFIX}{text}"
+        if len(msg) > max_chars:
+            msg = msg[: max_chars - 1] + "…"
+        return _deliver(msg, cfg, webhook_url)
+    except Exception as e:
+        log.error("運作警示推播失敗：%s", type(e).__name__)
+        return False

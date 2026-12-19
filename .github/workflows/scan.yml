@@ -4,9 +4,11 @@ on:
   # 注意：workflow_dispatch（手動執行按鈕）要等這個檔案進到預設分支（main）後，
   # 才會出現在 GitHub 的 Actions 分頁。
   workflow_dispatch:
-  # 第 2 階段再開啟定時執行（每小時第 7、37 分，UTC）
-  # schedule:
-  #   - cron: "7,37 * * * *"
+  # 定時執行：每小時第 7、37 分（UTC）。
+  # GitHub 的排程在尖峰時常延遲數分鐘到數十分鐘，偶爾甚至跳過；
+  # scan.py 會用 data/state.json 記錄上次掃到哪裡，下次執行自動補檢查，不會漏掉時段。
+  schedule:
+    - cron: "7,37 * * * *"
 
 permissions:
   contents: write
@@ -20,9 +22,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -65,3 +67,22 @@ jobs:
           done
           echo "All push attempts failed." >&2
           exit 1
+
+      # 任何一步失敗（含掃描、push）就發一則簡短警示到 Discord。
+      # webhook 只從 secret 經環境變數傳入，不印出；訊息內容是固定文字 + 本次執行的網址，
+      # 用 python 組 JSON（不經 shell 拼字串），並關閉 @ 提及。
+      - name: Alert on failure
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "DISCORD_WEBHOOK_URL not set; skip alert."
+            exit 0
+          fi
+          python -c 'import json, os; print(json.dumps({"content": "⚠️ crypto-radar 掃描失敗，請查看：" + os.environ["RUN_URL"], "allowed_mentions": {"parse": []}}, ensure_ascii=False))' > "$RUNNER_TEMP/alert.json"
+          curl -sS -o /dev/null -w "Discord HTTP %{http_code}\n" --max-time 20 --retry 2 \
+            -H "Content-Type: application/json" \
+            --data-binary "@$RUNNER_TEMP/alert.json" \
+            "$DISCORD_WEBHOOK_URL" || echo "Alert send failed."
