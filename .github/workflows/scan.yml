@@ -20,7 +20,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30            # 現貨＋合約各自有 10 分鐘掃描上限與 2 分鐘回填上限
     steps:
       - uses: actions/checkout@v5
 

@@ -2,6 +2,10 @@
 
 執行：python -m radar.scan
 
+市場：config.yaml 的 markets 底下列出要掃的市場（現貨 spot、合約 futures）。
+每個市場用自己的 API 客戶端、自己的事件資料夾與狀態檔，互不影響；
+其中一個市場失敗，另一個照常掃描。
+
 「不漏看」的做法：
 - data/state.json 記住上次掃到哪個時間點（last_scan_end_ms）。這次從那裡一路檢查到
   「最近一根已收盤的 5 分鐘 K 線」為止，中間每個滑動 15 分鐘區間都會被判斷一次。
@@ -14,6 +18,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import sys
 import time
@@ -23,6 +28,7 @@ import yaml
 from radar import notify, rules, storage
 from radar.backfill import run_backfill
 from radar.mexc import MexcBudgetError, MexcClient, MexcError, MexcRateLimitError
+from radar.mexc_futures import MexcFuturesClient
 from radar.storage import EventsError, StateError
 
 log = logging.getLogger("radar.scan")
@@ -36,6 +42,48 @@ def load_config(path: str = "config.yaml") -> dict:
 
 
 KLINE_LIMIT = 1000
+
+MARKET_CLIENTS = {"spot": MexcClient, "futures": MexcFuturesClient}
+
+
+def market_config(cfg: dict, market: str) -> dict:
+    """把 markets.<market> 的設定套到共用設定上，回傳這個市場專用的一份 cfg。
+
+    規則（rules）、冷卻（cooldown）、回填（backfill）等共用設定不變；
+    只覆蓋 API 網址、冷門門檻、交易頁連結、資料路徑。
+    """
+    m = (cfg.get("markets") or {}).get(market) or {}
+    c = copy.deepcopy(cfg)
+    c["market"] = market
+    c["market_label"] = m.get("label", market)
+    if "base_url" in m:
+        c["mexc"]["base_url"] = m["base_url"]
+    if "max_weight_per_run" in m:
+        c["mexc"]["max_weight_per_run"] = m["max_weight_per_run"]
+    if "min_interval_sec" in m:
+        c["mexc"]["min_interval_sec"] = m["min_interval_sec"]
+    if "min_quote_volume_24h" in m:
+        c["scan"]["min_quote_volume_24h"] = m["min_quote_volume_24h"]
+    if "trade_url" in m:
+        c["notify"]["trade_url"] = m["trade_url"]
+    if "events_dir" in m:
+        c["paths"]["events_dir"] = m["events_dir"]
+    if "state_file" in m:
+        c["paths"]["state_file"] = m["state_file"]
+    return c
+
+
+def enabled_markets(cfg: dict) -> list[str]:
+    markets = cfg.get("markets")
+    if not markets:  # 舊設定檔沒有 markets：只掃現貨
+        return ["spot"]
+    out = []
+    for name, m in markets.items():
+        if name not in MARKET_CLIENTS:
+            raise ValueError(f"config markets 裡有不認得的市場 {name!r}；可用：{sorted(MARKET_CLIENTS)}")
+        if (m or {}).get("enabled", True):
+            out.append(name)
+    return out
 
 
 def validate_config(cfg: dict) -> None:
@@ -103,7 +151,8 @@ def run(cfg: dict, now_ms: int | None = None, client: MexcClient | None = None,
         return 0
     earliest = eval_to - s["max_lookback_minutes"] * MINUTE_MS
 
-    client = client or MexcClient(cfg["mexc"])
+    market = cfg.get("market", "spot")
+    client = client or MARKET_CLIENTS[market](cfg["mexc"])
     # 這兩個抓不到就直接失敗（不更新狀態），下次整段補掃
     usdt = client.get_usdt_symbols()
     if not usdt:
@@ -114,7 +163,7 @@ def run(cfg: dict, now_ms: int | None = None, client: MexcClient | None = None,
     if dropped:
         log.warning("這些幣上次沒掃完，但這次不在名單內（成交額不足或下架），放棄補掃：%s",
                     ", ".join(sorted(dropped)))
-    log.info("檢查範圍 %s ~ %s，共 %d 個幣",
+    log.info("[%s] 檢查範圍 %s ~ %s，共 %d 個幣", cfg.get("market_label", market),
              rules._ms_to_iso(eval_from), rules._ms_to_iso(eval_to), len(selected))
 
     all_triggers: list[dict] = []
@@ -163,6 +212,7 @@ def run(cfg: dict, now_ms: int | None = None, client: MexcClient | None = None,
                 e["detected_at_ms"] = now_ms
                 e["price_at_detect"] = closed[-1]["close"]
                 e["detect_delay_min"] = round((now_ms - e["ts_ms"]) / MINUTE_MS, 1)
+                e["market"] = market
             all_triggers.extend(found)
 
     if stop_reason:
@@ -213,15 +263,19 @@ def run(cfg: dict, now_ms: int | None = None, client: MexcClient | None = None,
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = load_config()
-    try:
-        run(cfg)
-    except StateError as e:
-        log.error("data/state.json 損壞，請人工檢查或刪除後再跑：%s", e)
-        return 1
-    except Exception as e:  # MEXC 掛掉等：狀態不更新，下次整段補掃
-        log.exception("這次掃描失敗，狀態不更新，下次會補掃：%s", e)
-        return 1
-    return 0
+    rc = 0
+    for market in enabled_markets(cfg):
+        mcfg = market_config(cfg, market)
+        label = mcfg["market_label"]
+        try:
+            run(mcfg)
+        except StateError as e:
+            log.error("[%s] %s 損壞，請人工檢查或刪除後再跑：%s", label, mcfg["paths"]["state_file"], e)
+            rc = 1
+        except Exception as e:  # MEXC 掛掉等：狀態不更新，下次整段補掃；不影響其他市場
+            log.exception("[%s] 這次掃描失敗，狀態不更新，下次會補掃：%s", label, e)
+            rc = 1
+    return rc
 
 
 if __name__ == "__main__":

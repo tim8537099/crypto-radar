@@ -1,7 +1,7 @@
 # crypto-radar：MEXC 虛擬貨幣異常監控（實驗專案）
 
 ## 這個專案是什麼
-練習用 multi-agent 的實驗專案：監控 MEXC 現貨各幣種的異常交易，推播到 Discord，
+練習用 multi-agent 的實驗專案：監控 MEXC 現貨與 USDT 永續合約各幣種的異常交易，推播到 Discord，
 並累積「異常發生後的實際走勢」，讓研究 agent 找出哪些異常值得跟進。
 使用者不寫程式（vibe coding），請用白話中文說明你做了什麼、為什麼。
 
@@ -21,11 +21,11 @@
 ## 技術選擇
 - Python 3.12，套件盡量少（`requests`、`pyyaml`）。不要用 ccxt 之類的大型套件，除非有充分理由。
 - 所有可調參數放 `config.yaml`，程式不得寫死門檻。
-- 呼叫 MEXC 前先查官方文件確認端點與權重限制（https://www.mexc.com/api-docs/spot-v3/market-data-endpoints），每次執行的總權重要遠低於上限，並加上重試與逾時。
+- 呼叫 MEXC 前先查官方文件確認端點與權重限制（現貨 https://www.mexc.com/api-docs/spot-v3/market-data-endpoints 、合約 https://www.mexc.com/api-docs/futures/market-endpoints ），每次執行的總權重要遠低於上限，並加上重試與逾時。
 - 時間一律存 UTC，推播顯示台北時間（UTC+8）。
 
 ## 異常規則 v1（參數都放 config.yaml，以下為起始值）
-- 範圍：只看 USDT 交易對；24 小時成交額低於 100,000 USDT 的幣不看（太冷門，雜訊多）。
+- 範圍：現貨與合約分開掃描（`config.yaml` 的 `markets`），規則相同、事件與狀態分開存（現貨 `data/events/`、`data/state.json`；合約 `data/events_futures/`、`data/state_futures.json`）。只看 USDT 交易對；24 小時成交額低於 100,000 USDT 的幣不看（太冷門，雜訊多）。
 - R1 爆量：最近 15 分鐘成交額 ≥ 過去 24 小時「平均每 15 分鐘成交額」的 5 倍，且 ≥ 20,000 USDT。
 - R2 急漲跌：最近 15 分鐘漲跌幅 ≥ ±8%。
 - 冷卻：同一個幣同一條規則觸發後 2 小時內不重複推播。
@@ -42,7 +42,7 @@
 ## 資料夾與負責 agent（每個 agent 只改自己的範圍，避免互相覆蓋）
 | 路徑 | 負責 agent |
 |---|---|
-| `radar/mexc.py`、`radar/storage.py`、`.github/workflows/` | mexc-data |
+| `radar/mexc.py`、`radar/mexc_futures.py`、`radar/storage.py`、`.github/workflows/` | mexc-data |
 | `radar/rules.py`、`radar/notify.py`、`config.yaml` | detector |
 | `backtest/` | backtester |
 | （唯讀，只回報問題） | skeptic |
