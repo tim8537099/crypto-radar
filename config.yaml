@@ -60,3 +60,20 @@ backfill:
 paths:
   events_dir: data/events          # 事件紀錄存放資料夾（每月一個 jsonl）
   state_file: data/state.json      # 執行狀態（上次掃描時間、冷卻紀錄）
+
+# 要掃的市場。每個市場共用上面的規則、冷卻、回填設定，
+# 只有這裡列出的項目會覆蓋上面的值。每個市場的事件與狀態分開存，互不影響。
+markets:
+  spot:                            # 現貨（沿用上面的設定）
+    enabled: true
+    label: 現貨
+  futures:                         # USDT 永續合約（只用公開行情端點，不需登入）
+    enabled: true
+    label: 合約
+    base_url: https://api.mexc.com # 合約行情路徑為 /api/v1/contract/...
+    min_interval_sec: 0.12         # K 線端點限流每 2 秒 20 次，ticker 每 2 秒 10 次
+    max_weight_per_run: 3000       # 合約 API 沒有權重制，這裡當作每次執行最多幾個請求
+    min_quote_volume_24h: 100000   # 24 小時成交額低於這個數（USDT）的冷門合約不看
+    trade_url: "https://www.mexc.com/futures/{symbol}"   # 合約交易頁，symbol 形如 BTC_USDT
+    events_dir: data/events_futures
+    state_file: data/state_futures.json

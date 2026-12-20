@@ -88,7 +88,9 @@ def format_message(events: list[dict], cfg: dict, now_ms: int | None = None) -> 
     latest_ms = max((e.get("ts_ms") or 0) for e in evs) if evs else 0
     when = (datetime.fromtimestamp(latest_ms / 1000, tz=timezone.utc) if latest_ms
             else datetime.now(timezone.utc)).astimezone(tz)
-    header = f"MEXC 異常監控：共 {len(evs)} 筆（{when:%Y-%m-%d %H:%M} {_tz_label(cfg)}）"
+    label = cfg.get("market_label")
+    title = f"MEXC {label}異常監控" if label else "MEXC 異常監控"
+    header = f"{title}：共 {len(evs)} 筆（{when:%Y-%m-%d %H:%M} {_tz_label(cfg)}）"
 
     shown = evs[:max_items]
     lines = [_line(e, cfg, now_ms) for e in shown]

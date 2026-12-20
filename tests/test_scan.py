@@ -284,3 +284,67 @@ def test_corrupt_events_file_sends_alert_and_keeps_scan(cfg, monkeypatch):
     assert alerts and "損壞" in alerts[0]
     state = json.load(open(cfg["paths"]["state_file"]))
     assert state["last_scan_end_ms"] == EVAL_TO
+
+
+# ---------------------------------------------------------------- 多市場（現貨＋合約）
+
+def test_market_config_overrides_only_market_fields(cfg):
+    cfg["markets"] = {"spot": {"enabled": True, "label": "現貨"},
+                      "futures": {"enabled": True, "label": "合約", "base_url": "https://f.example",
+                                  "min_quote_volume_24h": 7, "trade_url": "https://t/{symbol}",
+                                  "events_dir": "ev_f", "state_file": "st_f.json"}}
+    f = scan.market_config(cfg, "futures")
+    assert f["market"] == "futures" and f["market_label"] == "合約"
+    assert f["mexc"]["base_url"] == "https://f.example"
+    assert f["scan"]["min_quote_volume_24h"] == 7
+    assert f["paths"] == {"events_dir": "ev_f", "state_file": "st_f.json"}
+    assert f["rules"] == cfg["rules"] and f["cooldown"] == cfg["cooldown"]
+    s = scan.market_config(cfg, "spot")
+    assert s["paths"] == cfg["paths"] and s["mexc"] == cfg["mexc"]
+    assert cfg["mexc"]["base_url"] != "https://f.example"  # 原設定沒被改到
+
+
+def test_enabled_markets(cfg):
+    cfg.pop("markets", None)
+    assert scan.enabled_markets(cfg) == ["spot"]
+    cfg["markets"] = {"spot": {"enabled": False}, "futures": {}}
+    assert scan.enabled_markets(cfg) == ["futures"]
+    cfg["markets"] = {"options": {}}
+    with pytest.raises(ValueError):
+        scan.enabled_markets(cfg)
+
+
+def test_repo_config_scans_spot_and_futures_separately():
+    with open(os.path.join(ROOT, "config.yaml"), encoding="utf-8") as f:
+        c = yaml.safe_load(f)
+    assert scan.enabled_markets(c) == ["spot", "futures"]
+    s, f = scan.market_config(c, "spot"), scan.market_config(c, "futures")
+    assert s["paths"]["events_dir"] != f["paths"]["events_dir"]
+    assert s["paths"]["state_file"] != f["paths"]["state_file"]
+    assert f["paths"]["events_dir"].startswith("data/") and f["paths"]["state_file"].startswith("data/")
+
+
+def test_events_are_tagged_with_market(cfg):
+    fcfg = scan.market_config(cfg, "futures")
+    fcfg["paths"] = dict(cfg["paths"])  # 寫到暫存資料夾，不碰 repo 的 data/
+    spike_t = EVAL_TO - BAR
+    scan.run(fcfg, now_ms=NOW, client=FakeClient(spikes={("AAAUSDT", spike_t): (50_000.0, 1.0)}))
+    path = os.path.join(fcfg["paths"]["events_dir"], os.listdir(fcfg["paths"]["events_dir"])[0])
+    evs = [json.loads(l) for l in open(path, encoding="utf-8")]
+    assert evs and all(e["market"] == "futures" for e in evs)
+
+
+def test_main_runs_each_market_and_one_failure_does_not_block_other(cfg, monkeypatch):
+    cfg["markets"] = {"spot": {"label": "現貨"}, "futures": {"label": "合約"}}
+    monkeypatch.setattr(scan, "load_config", lambda: cfg)
+    seen = []
+
+    def fake_run(mcfg):
+        seen.append(mcfg["market"])
+        if mcfg["market"] == "spot":
+            raise MexcError("spot down")
+        return 0
+
+    monkeypatch.setattr(scan, "run", fake_run)
+    assert scan.main() == 1
+    assert seen == ["spot", "futures"]
