@@ -1,12 +1,10 @@
 {
   "cooldowns": {
-    "ETCHYUSDT|R2|up": 1798059600000,
-    "MEYUSDT|R1": 1798058100000,
-    "MPONUSDT|R2|down": 1798059300000,
-    "USARONUSDT|R2|down": 1798059300000,
-    "XPLUSDT|R1": 1798059000000
+    "DOGEUSDT|R1": 1798074300000,
+    "GAINUSDT|R2|down": 1798077900000,
+    "SKYAIUSDT|R2|up": 1798075200000
   },
   "gaps": [],
-  "last_scan_end_ms": 1798063500000,
+  "last_scan_end_ms": 1798079100000,
   "retry_from": {}
 }
