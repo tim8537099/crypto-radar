@@ -1,8 +1,11 @@
 {
   "cooldowns": {
-    "TAOUSDT|R1": 1798296000000
+    "FILUSDT|R1": 1798307400000,
+    "PUMPUSDT|R1": 1798311600000,
+    "TAOUSDT|R1": 1798309800000,
+    "ZECUSDT|R1": 1798310700000
   },
   "gaps": [],
-  "last_scan_end_ms": 1798299300000,
+  "last_scan_end_ms": 1798313700000,
   "retry_from": {}
 }
